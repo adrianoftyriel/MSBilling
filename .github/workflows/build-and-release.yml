@@ -1,0 +1,93 @@
+name: Build and release
+
+# Every push and pull request is built.
+# A release is published when you push a tag like v1.2.3, or run this workflow by hand with a version number.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Publish a release with this version, e.g. 1.2.3 (leave empty to only build)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      publish: ${{ steps.ver.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the version
+        id: ver
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          $publish = 'false'
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $v = $env:GITHUB_REF_NAME.TrimStart('v'); $publish = 'true'
+          } elseif ($env:INPUT_VERSION) {
+            $v = $env:INPUT_VERSION.Trim().TrimStart('v'); $publish = 'true'
+          } else {
+            $v = "0.0.$($env:GITHUB_RUN_NUMBER)"
+          }
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "Version '$v' must look like 1.2.3" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "publish=$publish" >> $env:GITHUB_OUTPUT
+          Write-Host "Version $v (publish: $publish)"
+
+      - name: Build
+        shell: pwsh
+        run: ./build.ps1 -Version '${{ steps.ver.outputs.version }}'
+
+      - name: Check the exe was built and stamped
+        shell: pwsh
+        run: |
+          $exe = Get-Item ./MicrosoftBillingTool.exe
+          $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($exe.FullName)
+          Write-Host "$($exe.Name): $($exe.Length) bytes, version $($info.ProductVersion)"
+          if ($info.ProductVersion -ne '${{ steps.ver.outputs.version }}') { throw 'Version stamp mismatch.' }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path MicrosoftBillingTool.exe, README.md -DestinationPath "dist/MicrosoftBillingTool-${{ steps.ver.outputs.version }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MicrosoftBillingTool-${{ steps.ver.outputs.version }}
+          path: dist/*.zip
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: MicrosoftBillingTool-${{ needs.build.outputs.version }}
+          path: dist
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release create "v$VERSION" "dist/MicrosoftBillingTool-$VERSION.zip" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "v$VERSION" \
+            --generate-notes

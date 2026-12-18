@@ -1,0 +1,14 @@
+# Build output
+*.exe
+obj/
+dist/
+
+# Created at run time beside the exe: local paths, tenant details, invoice numbers, license names
+settings.json
+productmap.json
+*.log
+
+# Anything that looks like billing data
+Invoice/
+Output/
+*.pdf
